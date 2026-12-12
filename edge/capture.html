@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>课程笔记 · 多路采集</title>
+<style>
+body {max-width:1120px;margin:5vh auto;padding:0 24px;background:#f4f6fa;color:#192c40;font:15px/1.65 "Microsoft YaHei",sans-serif}
+header, .actions, .controls {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header {justify-content:space-between}
+h1,h2 {margin:0;font-size:24px}
+h2 {font-size:18px;overflow-wrap:anywhere}
+section {background:white;border:1px solid #dce2eb;border-radius:16px;padding:20px;min-width:0}
+section:has(input:checked) {border-color:#188574;box-shadow:0 0 0 1px #188574}
+#courses {display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));margin:22px 0}
+button,select,a {font:inherit;border:1px solid #ccd4de;border-radius:8px;padding:6px 12px;background:white;color:#17483f;cursor:pointer}
+button.primary {color:white;background:#126655;border-color:#126655}
+button:disabled {opacity:.5;cursor:default}
+input {accent-color:#126655;width:17px;height:17px;vertical-align:middle}
+video {display:block;background:#142332;width:100%;max-height:240px;border-radius:10px;margin:14px 0}
+video[hidden] {display:none}
+meter {width:50%}
+.controls {margin:14px 0}
+p {overflow-wrap:anywhere;color:#52657a}
+[data-field=warning],#error {color:#a64011}
+</style>
+<header><h1>课程采集</h1><button id="refresh">刷新列表</button></header>
+<p>勾选要录的课程，也可以单独开始。先在播放器设置倍速。若 Edge 要求授权，请在该课程页点一次「课程笔记 · 多路采集」。录制中请保留本页。</p>
+<div class="actions"><label><input type="checkbox" id="all"> 全选</label>
+<button class="primary" id="begin" disabled>开始所选</button>
+<button id="end" disabled>结束所选并保存</button><span id="count"></span></div>
+<p id="error" role="alert"></p>
+<main id="courses"></main>
+<template id="course">
+<section>
+<h2><label><input type="checkbox" data-field="selected"> <span data-field="title"></span></label></h2>
+<div class="controls">
+<button data-field="visit">前往课程</button>
+<label>倍速 <select data-field="speed">
+<option>1</option><option>1.25</option><option>1.5</option><option>1.75</option><option>2</option>
+</select> ×</label>
+<button class="primary" data-field="start">开始采集</button>
+<button data-field="stop" disabled>结束并保存</button></div>
+<video hidden muted playsinline></video>
+音频电平　<meter min="0" max="1" value="0"></meter> <span data-field="level">待检测</span>
+<p data-field="status">等待采集</p>
+<p data-field="warning" role="alert"></p>
+<a data-field="retry" hidden>重新下载录制</a>
+</section>
+</template>
+<script src="capture.js"></script>
+</html>
