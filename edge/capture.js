@@ -1,4 +1,5 @@
 import {Session, readPlayer} from "./session.mjs";
+import {requestTabShare} from "./share.mjs";
 import {packagePart, destination, download} from "./save.mjs";
 
 const byId = id => document.getElementById(id);
@@ -145,6 +146,7 @@ function createCourse(tab, shared = false) {
   function progress({state,player,warnings}, now, rms, data) {
     const notices = warnings.map(code => labels[code]);
     if (state === "manual-capture") notices.push("媒体进度和倍速未知，请手动结束；素材将进入待核对目录。");
+    if (shared) notices.push("共享来源由浏览器选择，切换课程或网页前请结束录制。");
     if (state === "unknown") notices.push("无法读取进度，失联 60 秒后保存。请检查课程页。");
     if (state === "stalled") notices.push("进度已停止，满 90 秒将自动保存。");
     if (state === "paused") notices.push("暂停满 3 分钟将自动保存。");
@@ -201,12 +203,7 @@ function createCourse(tab, shared = false) {
       if (shared) {
         choosing = true;
         byId("share").disabled = true;
-        request = navigator.mediaDevices.getDisplayMedia({
-          video:{displaySurface:"browser",frameRate:{ideal:8,max:8}},
-          audio:{suppressLocalAudioPlayback:true},
-          selfBrowserSurface:"exclude", monitorTypeSurfaces:"exclude",
-          surfaceSwitching:"exclude", systemAudio:"exclude"
-        }).finally(() => {choosing = false; byId("share").disabled = false;});
+        request = requestTabShare().finally(() => {choosing = false; byId("share").disabled = false;});
       }
       await session.start(!shared && byId("autoplay").checked, manualMode.checked, request);
     } catch (error) {
@@ -217,7 +214,7 @@ function createCourse(tab, shared = false) {
       start.disabled = shared || removed;
       badge("未能启动","warn");
       status.textContent = "启动失败";
-      warning.textContent = error.message;
+      warning.textContent = shared && error.name === "NotAllowedError" ? "未授权或取消共享；可重新点击面板共享。" : error.message;
       updateControls();
     }
   };
