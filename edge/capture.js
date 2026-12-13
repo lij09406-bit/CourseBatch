@@ -3,9 +3,9 @@ import {packagePart, destination, download} from "./save.mjs";
 
 const byId = id => document.getElementById(id);
 const courses = new Map();
-const host = chrome.runtime.getManifest().host_permissions[0];
+
 const labels = {
-  playing:"播放中", paused:"已暂停", waiting:"缓冲中", seeking:"跳转中",
+  playing:"播放中", "manual-capture":"手动录制", paused:"已暂停", waiting:"缓冲中", seeking:"跳转中",
   stalled:"进度停滞", unknown:"状态未知", ended:"课程结束",
   muted:"播放器已静音", silent:"连续 10 秒未检测到声音", frozen:"采集画面 12 秒未收到新帧",
   "pause-timeout":"暂停已满 3 分钟", "stall-timeout":"进度停滞 90 秒",
@@ -42,6 +42,7 @@ function createCourse(tab) {
   const meter = card.querySelector("meter");
   const bar = card.querySelector("progress");
   const start = field("start"), stop = field("stop"), selected = field("selected");
+  const manualMode = field("manual");
   const status = field("status"), warning = field("warning"), failures = field("failures");
   let session, saved, review, completed, removed = false;
   const row = {
@@ -60,7 +61,7 @@ function createCourse(tab) {
       const p = await readPlayer(tab.id);
       if (session || removed) return;
       showTime(p);
-      if (!completed) badge(p ? (p.ended ? "已结束" : p.paused ? "已暂停" : "播放中") : "未检测到播放器");
+      if (!completed) badge(p ? (p.ended ? "已结束" : p.paused ? "已暂停" : "播放中") : "未检测到播放器，可选择手动采集");
     }
   };
 
@@ -137,6 +138,7 @@ function createCourse(tab) {
 
   function progress({state,player,warnings}, now, rms, data) {
     const notices = warnings.map(code => labels[code]);
+    if (state === "manual-capture") notices.push("媒体进度和倍速未知，请手动结束；素材将进入待核对目录。");
     if (state === "unknown") notices.push("无法读取进度，失联 60 秒后保存。请检查课程页。");
     if (state === "stalled") notices.push("进度已停止，满 90 秒将自动保存。");
     if (state === "paused") notices.push("暂停满 3 分钟将自动保存。");
@@ -170,6 +172,7 @@ function createCourse(tab) {
 
   function done() {
     session = null;
+    manualMode.disabled = false;
     completed = true;
     reportResult();
   }
@@ -177,6 +180,7 @@ function createCourse(tab) {
   start.onclick = async () => {
     if (row.busy || removed) return;
     start.disabled = selected.checked = true;
+    manualMode.disabled = true;
     video.hidden = completed = false;
     saved = review = 0;
     warning.textContent = "";
@@ -186,9 +190,10 @@ function createCourse(tab) {
     session.setQuiet(byId("quiet").checked);
     updateControls();
     try {
-      await session.start(byId("autoplay").checked);
+      await session.start(byId("autoplay").checked, manualMode.checked);
     } catch (error) {
       session = null;
+      manualMode.disabled = false;
       video.hidden = true;
       start.disabled = removed;
       badge("未能启动","warn");
@@ -214,7 +219,13 @@ function createCourse(tab) {
 }
 
 async function refresh(focusId, manual) {
-  const tabs = await chrome.tabs.query({url:host});
+  const registrations = await chrome.storage.session.get(null);
+  const tabs = (await Promise.all(Object.entries(registrations)
+    .filter(([key]) => key.startsWith("course:"))
+    .map(async ([,entry]) => {
+      const tab = await chrome.tabs.get(entry.id).catch(() => null);
+      return tab && (!tab.url || tab.url === entry.url) ? {...tab,url:entry.url} : null;
+    }))).filter(Boolean);
   const available = new Map(tabs.map(tab => [tab.id,tab]));
   for (const [id,row] of courses) {
     const tab = available.get(id);
@@ -233,7 +244,7 @@ async function refresh(focusId, manual) {
       row.card.scrollIntoView({block:"nearest"});
     }
   }
-  byId("error").textContent = courses.size ? "" : "尚未发现课程，请先打开小鹅通课程标签页。";
+  byId("error").textContent = courses.size ? "" : "尚未登记课程，请在课程网页点击扩展图标授权。";
   updateControls();
 }
 
