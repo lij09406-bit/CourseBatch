@@ -1,4 +1,5 @@
 import {Monitor, Segment} from "./timeline.mjs";
+import {validateTabShare} from "./share.mjs";
 
 export function boundary(data, player) {
   if (player && player.speed !== data.speed) return data.speed == null ? "detected" : "ratechange";
@@ -109,11 +110,9 @@ export class Session {
       }, () => {});
       this.stream = sharedRequest ? await request : await bounded(request, 15000, "等待音画流超时。");
       if (this.closed) return;
+      if (this.shared) validateTabShare(this.stream);
       if (!this.stream.getAudioTracks().length || !this.stream.getVideoTracks().length) {
         throw Error("未同时取得课程音频和画面。");
-      }
-      if (this.shared && this.stream.getVideoTracks()[0].getSettings().displaySurface !== "browser") {
-        throw Error("仅允许共享浏览器标签页，请重新选择。");
       }
       this.context = new AudioContext();
       const source = this.context.createMediaStreamSource(this.stream);
