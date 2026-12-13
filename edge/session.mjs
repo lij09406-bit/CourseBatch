@@ -81,29 +81,39 @@ export class Session {
 
   setQuiet(value) {
     this.quiet = value;
-    if (this.output) this.output.gain.value = value ? 0 : 1;
+    if (this.output) this.output.gain.value = value || (this.shared && !this.localPlaybackSuppressed) ? 0 : 1;
   }
 
-  async start(autoplay, manual = false) {
+  async start(autoplay, manual = false, sharedRequest = null) {
+    manual = manual || !!sharedRequest;
     this.manual = manual;
+    this.shared = !!sharedRequest;
     const tabId = this.tab.id;
     try {
+      let request;
+      if (sharedRequest) {
+        request = sharedRequest;
+      } else {
       const target = await chrome.tabs.get(tabId);
       if (target.url && target.url !== this.tab.url) throw Error("页面已切换，请刷新列表。");
       const streamId = await chrome.tabCapture.getMediaStreamId({targetTabId:tabId}).catch(() => {
         throw Error("请前往这门课，点一次扩展图标授权。若已经授权，请检查是否有其他扩展正在录制。");
       });
       const mandatory = {chromeMediaSource:"tab", chromeMediaSourceId:streamId};
-      const request = navigator.mediaDevices.getUserMedia({
+      request = navigator.mediaDevices.getUserMedia({
         audio:{mandatory}, video:{mandatory:{...mandatory,maxFrameRate:8}}
       });
+      }
       request.then(stream => {
         if (this.closed) stream.getTracks().forEach(track => track.stop());
       }, () => {});
-      this.stream = await bounded(request, 15000, "等待音画流超时。");
+      this.stream = sharedRequest ? await request : await bounded(request, 15000, "等待音画流超时。");
       if (this.closed) return;
       if (!this.stream.getAudioTracks().length || !this.stream.getVideoTracks().length) {
         throw Error("未同时取得课程音频和画面。");
+      }
+      if (this.shared && this.stream.getVideoTracks()[0].getSettings().displaySurface !== "browser") {
+        throw Error("仅允许共享浏览器标签页，请重新选择。");
       }
       this.context = new AudioContext();
       const source = this.context.createMediaStreamSource(this.stream);
@@ -111,6 +121,7 @@ export class Session {
       // Only the speaker path is muted. Neither the analyser nor the recorder
       // reads from the output gain node.
       this.output = this.context.createGain();
+      this.localPlaybackSuppressed = this.shared && this.stream.getAudioTracks()[0].getSettings().suppressLocalAudioPlayback === true;
       this.setQuiet(this.quiet);
       source.connect(this.analyser).connect(this.output).connect(this.context.destination);
       this.samples = new Float32Array(this.analyser.fftSize);
@@ -150,7 +161,7 @@ export class Session {
   openPart(player, now) {
     const part = new Segment({
       courseId:this.courseId, part:this.partNumber + 1, title:this.tab.title,
-      tabId:this.tab.id, captureOffset:now, captureMode:this.manual ? "manual" : "automatic"
+      tabId:this.shared ? null : this.tab.id, captureOffset:now, captureMode:this.manual ? "manual" : "automatic", captureEngine:this.shared ? "browser-share" : "tabCapture"
     }, player, now);
     const chunks = [];
     const recorder = new MediaRecorder(new MediaStream(this.stream.getAudioTracks()), {
@@ -192,7 +203,7 @@ export class Session {
   }
 
   observe(player) {
-    if (this.closed || this.manual) return;
+    if (this.closed || this.manual || !this.current) return;
     const now = this.time();
     if (!this.monitor.update(player, now)) return;
     const {state, stop} = this.monitor.check(now);
