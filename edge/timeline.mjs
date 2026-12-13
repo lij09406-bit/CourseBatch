@@ -8,7 +8,7 @@ export class Monitor {
   }
 
   update(player, now) {
-    if (!player || !Number.isFinite(player.position) || !(player.speed > 0)) return false;
+    if (this.manual || !player || !Number.isFinite(player.position) || !(player.speed > 0)) return false;
     const old = this.player;
     if (old && (old.playerId !== player.playerId || player.stamp < old.stamp)) return false;
     if (!old || old.paused !== player.paused ||
