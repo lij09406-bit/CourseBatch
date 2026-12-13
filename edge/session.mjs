@@ -89,7 +89,7 @@ export class Session {
     const tabId = this.tab.id;
     try {
       const target = await chrome.tabs.get(tabId);
-      if (target.url !== this.tab.url) throw Error("页面已切换，请刷新列表。");
+      if (target.url && target.url !== this.tab.url) throw Error("页面已切换，请刷新列表。");
       const streamId = await chrome.tabCapture.getMediaStreamId({targetTabId:tabId}).catch(() => {
         throw Error("请前往这门课，点一次扩展图标授权。若已经授权，请检查是否有其他扩展正在录制。");
       });
