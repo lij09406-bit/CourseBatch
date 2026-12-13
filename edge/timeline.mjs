@@ -1,7 +1,8 @@
 // All times passed to this module are seconds on one monotonic capture clock.
 // Player positions are observations only, never elapsed time multiplied by speed.
 export class Monitor {
-  constructor(player) {
+  constructor(player, manual = false) {
+    this.manual = manual;
     this.lastSeen = this.lastMotion = this.lastSound = this.lastFrame = 0;
     this.update(player, 0);
   }
@@ -26,10 +27,12 @@ export class Monitor {
 
   check(now) {
     const age = now - this.lastSeen;
-    const player = age >= 5 ? null : this.player ?? null;
+    const player = this.manual || age >= 5 ? null : this.player ?? null;
     const idle = now - this.lastMotion;
     let state = "playing", stop = null;
-    if (!player) {
+    if (this.manual) {
+      state = "manual-capture";
+    } else if (!player) {
       state = "unknown";
       if (age >= 60) stop = "unknown-timeout";
     } else if (player.ended) {
