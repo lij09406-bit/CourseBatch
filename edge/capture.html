@@ -11,14 +11,14 @@
   <div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
     <rect width="32" height="32" rx="9" fill="#10665c"/>
     <path d="M8 14v5m5-11v16m6-13v10m5-7v4" stroke="white" stroke-width="2.6" stroke-linecap="round"/>
-  </svg>CourseBatch <span>0.4.1</span></div>
+  </svg>CourseBatch <span>0.5.0</span></div>
   <span id="summary" aria-live="polite"></span>
 </header>
 <div class="heading">
   <h1>多路课程采集</h1>
   <button id="refresh">刷新列表</button>
 </div>
-<p class="help">在每个课程标签页点一次扩展授权，设好播放器倍速，再勾选课程。录制时请保留本页，避免电脑休眠。</p>
+<p class="help">在每个普通网页的课程标签页点一次扩展授权，设好播放器倍速，再勾选课程。录制时请保留本页，避免电脑休眠。</p>
 <div class="toolbar">
   <div class="actions">
     <label><input type="checkbox" id="all"> 全选</label>
@@ -48,6 +48,7 @@
   <p data-field="warning" role="alert"></p>
   <div data-field="failures" role="alert"></div>
   <div class="actions">
+    <label><input type="checkbox" data-field="manual"> 手动采集（进度未知，需手动结束）</label>
     <button class="primary" data-field="start">开始采集</button>
     <button data-field="stop" disabled>结束并保存</button>
     <button data-field="visit">前往课程 ↗</button>
