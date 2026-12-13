@@ -3,6 +3,8 @@ import {packagePart, destination, download} from "./save.mjs";
 
 const byId = id => document.getElementById(id);
 const courses = new Map();
+let sharedNumber = 0;
+let choosing = false;
 
 const labels = {
   playing:"播放中", "manual-capture":"手动录制", paused:"已暂停", waiting:"缓冲中", seeking:"跳转中",
@@ -22,20 +24,20 @@ function clock(seconds) {
 }
 
 function updateControls() {
-  const rows = [...courses.values()];
+  const rows = [...courses.values()].filter(row => !row.selected.disabled);
   const selected = rows.filter(row => row.selected.checked);
   byId("count").textContent = "已选 " + selected.length + " / " + rows.length;
   byId("all").checked = !!rows.length && selected.length === rows.length;
   byId("all").indeterminate = selected.length > 0 && selected.length < rows.length;
   byId("begin").disabled = !selected.some(row => !row.start.disabled);
   byId("end").disabled = !selected.some(row => !row.stop.disabled);
-  const live = rows.filter(row => !row.stop.disabled).length;
-  const alerts = rows.filter(row => row.alert).length;
+  const live = [...courses.values()].filter(row => !row.stop.disabled).length;
+  const alerts = [...courses.values()].filter(row => row.alert).length;
   byId("summary").textContent = "录制中 " + live + " 路　·　需留意 " + alerts + " 路";
   document.title = (live ? "录制 " + live + " 路 · " : "") + "CourseBatch 多路采集";
 }
 
-function createCourse(tab) {
+function createCourse(tab, shared = false) {
   const card = byId("course").content.firstElementChild.cloneNode(true);
   const field = name => card.querySelector('[data-field="' + name + '"]');
   const video = card.querySelector("video");
@@ -46,7 +48,7 @@ function createCourse(tab) {
   const status = field("status"), warning = field("warning"), failures = field("failures");
   let session, saved, review, completed, removed = false;
   const row = {
-    tab, card, start, stop, selected,
+    tab, card, start, stop, selected, shared,
     get alert() { return !!(warning.textContent || failures.childElementCount); },
     get busy() { return !!session || !!failures.childElementCount; },
     get completed() { return completed; },
@@ -58,10 +60,14 @@ function createCourse(tab) {
       session?.stop(reason);
     },
     async sync() {
+      if (shared) return;
       const p = await readPlayer(tab.id);
       if (session || removed) return;
       showTime(p);
-      if (!completed) badge(p ? (p.ended ? "已结束" : p.paused ? "已暂停" : "播放中") : "未检测到播放器，可选择手动采集");
+      if (!completed && !tab.authorized) {
+        badge("已发现 · 待采集授权","warn");
+        status.textContent = "可从面板共享标签页，或前往课程点击扩展获取精确时间轴。";
+      } else if (!completed) badge(p ? (p.ended ? "已结束" : p.paused ? "已暂停" : "播放中") : "未检测到播放器，可选择手动采集");
     }
   };
 
@@ -88,7 +94,7 @@ function createCourse(tab) {
 
   function reportResult() {
     const failed = failures.childElementCount;
-    start.disabled = removed || !!failed;
+    start.disabled = shared || !tab.authorized || removed || !!failed;
     badge(failed ? "保存失败" : "已结束", failed || review ? "warn" : "");
     status.textContent = "已保存 " + saved + " 段" + (review ? "，其中 " + review + " 段待核对" : "") +
       (failed ? "，仍有 " + failed + " 段未保存，请保留本页。" : "。可展开采集记录查看路径。");
@@ -172,13 +178,14 @@ function createCourse(tab) {
 
   function done() {
     session = null;
-    manualMode.disabled = false;
+    manualMode.disabled = shared;
     completed = true;
     reportResult();
   }
 
   start.onclick = async () => {
-    if (row.busy || removed) return;
+    if (row.busy || removed || (!shared && !tab.authorized)) return;
+    if (shared && choosing) return;
     start.disabled = selected.checked = true;
     manualMode.disabled = true;
     video.hidden = completed = false;
@@ -190,18 +197,38 @@ function createCourse(tab) {
     session.setQuiet(byId("quiet").checked);
     updateControls();
     try {
-      await session.start(byId("autoplay").checked, manualMode.checked);
+      let request = null;
+      if (shared) {
+        choosing = true;
+        byId("share").disabled = true;
+        request = navigator.mediaDevices.getDisplayMedia({
+          video:{displaySurface:"browser",frameRate:{ideal:8,max:8}},
+          audio:{suppressLocalAudioPlayback:true},
+          selfBrowserSurface:"exclude", monitorTypeSurfaces:"exclude",
+          surfaceSwitching:"exclude", systemAudio:"exclude"
+        }).finally(() => {choosing = false; byId("share").disabled = false;});
+      }
+      await session.start(!shared && byId("autoplay").checked, manualMode.checked, request);
     } catch (error) {
       session = null;
-      manualMode.disabled = false;
+      if (shared) { choosing = false; byId("share").disabled = false; }
+      manualMode.disabled = shared;
       video.hidden = true;
-      start.disabled = removed;
+      start.disabled = shared || removed;
       badge("未能启动","warn");
       status.textContent = "启动失败";
       warning.textContent = error.message;
       updateControls();
     }
   };
+  if (shared) {
+    manualMode.checked = manualMode.disabled = true;
+    field("visit").hidden = true;
+    start.hidden = true;
+    status.textContent = "请在浏览器选择器中选课程标签页并共享声音。";
+  } else if (!tab.authorized) {
+    start.disabled = selected.disabled = manualMode.disabled = true;
+  }
   stop.onclick = () => session?.stop("manual");
   selected.onchange = updateControls;
   field("title").textContent = tab.title || "课程 " + tab.id;
@@ -220,16 +247,22 @@ function createCourse(tab) {
 
 async function refresh(focusId, manual) {
   const registrations = await chrome.storage.session.get(null);
-  const tabs = (await Promise.all(Object.entries(registrations)
-    .filter(([key]) => key.startsWith("course:"))
-    .map(async ([,entry]) => {
-      const tab = await chrome.tabs.get(entry.id).catch(() => null);
-      return tab && (!tab.url || tab.url === entry.url) ? {...tab,url:entry.url} : null;
-    }))).filter(Boolean);
+  const entries = new Map();
+  for (const [key,entry] of Object.entries(registrations)) {
+    if (key.startsWith("discovered:")) entries.set(entry.id,{...entry,authorized:false});
+  }
+  for (const [key,entry] of Object.entries(registrations)) {
+    if (key.startsWith("course:")) entries.set(entry.id,{...entry,authorized:true});
+  }
+  const tabs = (await Promise.all([...entries.values()].map(async entry => {
+    const tab = await chrome.tabs.get(entry.id).catch(() => null);
+    return tab && (!tab.url || tab.url === entry.url) ? {...tab,url:entry.url,authorized:entry.authorized} : null;
+  }))).filter(Boolean);
   const available = new Map(tabs.map(tab => [tab.id,tab]));
   for (const [id,row] of courses) {
+    if (row.shared) continue;
     const tab = available.get(id);
-    const changed = !tab || tab.url !== row.tab.url || tab.title !== row.tab.title || row.start.disabled;
+    const changed = !tab || tab.url !== row.tab.url || tab.title !== row.tab.title || tab.authorized !== row.tab.authorized || (row.start.disabled && row.tab.authorized);
     if (!row.busy && changed && (!row.completed || manual || id === focusId)) {
       row.card.remove();
       courses.delete(id);
@@ -239,12 +272,12 @@ async function refresh(focusId, manual) {
     if (!courses.has(tab.id)) courses.set(tab.id,createCourse(tab));
     const row = courses.get(tab.id);
     if (!row.busy) row.sync();
-    if (tab.id === focusId) {
+    if (tab.id === focusId && tab.authorized) {
       row.selected.checked = true;
       row.card.scrollIntoView({block:"nearest"});
     }
   }
-  byId("error").textContent = courses.size ? "" : "尚未登记课程，请在课程网页点击扩展图标授权。";
+  byId("error").textContent = courses.size ? "" : "尚未发现课程。可授权自动发现，或直接从面板共享标签页。";
   updateControls();
 }
 
@@ -255,18 +288,45 @@ function scheduleRefresh(id, manual=false) {
   });
 }
 
-byId("refresh").onclick = () => scheduleRefresh(null,true);
+byId("refresh").onclick = () => {
+  chrome.runtime.sendMessage({type:"discover-open-tabs"}).catch(() => {});
+  scheduleRefresh(null,true);
+};
+byId("discover").onclick = async () => {
+  try {
+    const origins = chrome.runtime.getManifest().optional_host_permissions;
+    const granted = await chrome.permissions.request({origins});
+    if (!granted) { byId("error").textContent = "未授予网站发现权限。仍可使用面板共享。"; return; }
+    chrome.runtime.sendMessage({type:"discover-open-tabs"}).catch(() => {});
+    byId("discover").textContent = "常用网站发现已授权";
+    scheduleRefresh();
+  } catch (error) { byId("error").textContent = error.message; }
+};
+chrome.permissions.contains({origins:chrome.runtime.getManifest().optional_host_permissions}).then(ok => {
+  if (ok) byId("discover").textContent = "常用网站发现已授权";
+}).catch(() => {});
+byId("share").onclick = () => {
+  if (choosing) return;
+  const n = ++sharedNumber;
+  const tab = {id:-n,title:"共享课程 " + n + "（来源由你在浏览器选择）"};
+  const row = createCourse(tab,true);
+  courses.set(tab.id,row);
+  row.start.onclick();
+};
+chrome.storage.onChanged.addListener((changes,area) => {
+  if (area === "session" && Object.keys(changes).some(k => /^(course|discovered):/.test(k))) scheduleRefresh();
+});
 byId("quiet").onchange = event => {
   for (const row of courses.values()) row.setQuiet(event.target.checked);
 };
 byId("all").onchange = event => {
-  for (const row of courses.values()) row.selected.checked = event.target.checked;
+  for (const row of courses.values()) if (!row.selected.disabled) row.selected.checked = event.target.checked;
   updateControls();
 };
 for (const [button, action] of [["begin","start"],["end","stop"]]) {
   byId(button).onclick = () => {
     for (const row of courses.values()) {
-      if (row.selected.checked && !row[action].disabled) row[action].click();
+      if (row.selected.checked && !row[action].disabled && (action !== "start" || !row.shared)) row[action].click();
     }
   };
 }
@@ -294,3 +354,4 @@ window.addEventListener("beforeunload", event => {
   }
 });
 scheduleRefresh(Number(new URLSearchParams(location.search).get("tab")));
+chrome.runtime.sendMessage({type:"discover-open-tabs"}).catch(() => {});
