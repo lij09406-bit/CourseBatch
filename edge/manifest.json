@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "课程笔记 · 多路采集",
-  "version": "0.5.0",
-  "version_name": "0.5.0 · 通用采集预览",
+  "version": "0.5.1",
+  "version_name": "0.5.1 · 集中授权预览",
   "permissions": [
     "downloads",
     "activeTab",
@@ -15,5 +15,13 @@
   },
   "background": {
     "service_worker": "background.js"
-  }
+  },
+  "optional_host_permissions": [
+    "*://*.chaoxing.com/*",
+    "*://*.icourse163.org/*",
+    "*://*.zhihuishu.com/*",
+    "*://*.xiaoe-tech.com/*",
+    "*://*.bilibili.com/*",
+    "*://*.youtube.com/*"
+  ]
 }
