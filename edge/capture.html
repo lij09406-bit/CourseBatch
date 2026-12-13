@@ -11,15 +11,16 @@
   <div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
     <rect width="32" height="32" rx="9" fill="#10665c"/>
     <path d="M8 14v5m5-11v16m6-13v10m5-7v4" stroke="white" stroke-width="2.6" stroke-linecap="round"/>
-  </svg>CourseBatch <span>0.5.0</span></div>
+  </svg>CourseBatch <span>0.5.1</span></div>
   <span id="summary" aria-live="polite"></span>
 </header>
 <div class="heading">
   <h1>多路课程采集</h1>
   <button id="refresh">刷新列表</button>
 </div>
-<p class="help">在每个普通网页的课程标签页点一次扩展授权，设好播放器倍速，再勾选课程。录制时请保留本页，避免电脑休眠。</p>
+<p class="help">开启常用网站发现，或直接从面板共享视频标签页（需在浏览器选择器确认并共享声音）。精确时间轴模式仍需在课程页点击扩展授权。录制时请保留本页，避免电脑休眠。</p>
 <div class="toolbar">
+  <div class="actions"><button id="discover">授权自动发现常用视频网站</button><button class="primary" id="share">从面板共享标签页</button></div>
   <div class="actions">
     <label><input type="checkbox" id="all"> 全选</label>
     <span id="count"></span>
@@ -28,7 +29,7 @@
   </div>
   <div class="actions">
     <label><input type="checkbox" id="autoplay" checked> 开始时播放已暂停的课</label>
-    <label><input type="checkbox" id="quiet"> 关闭外放，仍录制声音</label>
+    <label><input type="checkbox" id="quiet"> 关闭扩展外放（共享模式依浏览器而定）</label>
   </div>
 </div>
 <p id="error" role="alert"></p>
