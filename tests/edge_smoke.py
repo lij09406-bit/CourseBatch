@@ -244,10 +244,6 @@ if __name__ == "__main__":
             "download":{"default_directory":str(tmp/"downloads"),"prompt_for_download":False}
         }),encoding="utf8")
         extension = shutil.copytree(ROOT/"edge", tmp/"edge")
-        manifest = extension/"manifest.json"
-        settings = json.loads(manifest.read_bytes())
-        settings["host_permissions"] = settings["content_scripts"][0]["matches"] = ["http://127.0.0.1/*"]
-        manifest.write_text(json.dumps(settings),encoding="utf8")
         with pw.chromium.launch_persistent_context(
             tmp/"profile",channel="msedge",headless=True,downloads_path=tmp/"downloads",
             viewport={"width":1200,"height":800},ignore_default_args=[
