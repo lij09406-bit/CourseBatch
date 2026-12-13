@@ -19,9 +19,9 @@ function createSampler(video) {
   const small = thumb.getContext("2d", {willReadFrequently:true});
   let previous, last = null;
   return (part, player, state, now, force) => {
-    if (!player || !video.videoWidth || video.readyState < 2) return;
-    const position = player.position;
-    if (!force && !shouldSample(state, position, last)) return;
+    if (!video.videoWidth || video.readyState < 2) return;
+    const position = player?.position ?? now;
+    if (!force && !shouldSample(state === "manual-capture" ? "playing" : state, position, last)) return;
     small.drawImage(video, 0, 0, 64, 36);
     const pixels = small.getImageData(0, 0, 64, 36).data;
     if (!force && previous && position >= last && position - last < 35) {
@@ -84,7 +84,8 @@ export class Session {
     if (this.output) this.output.gain.value = value ? 0 : 1;
   }
 
-  async start(autoplay) {
+  async start(autoplay, manual = false) {
+    this.manual = manual;
     const tabId = this.tab.id;
     try {
       const target = await chrome.tabs.get(tabId);
@@ -115,11 +116,12 @@ export class Session {
       this.samples = new Float32Array(this.analyser.fftSize);
       this.video.srcObject = this.stream;
       await bounded(Promise.all([this.context.resume(),this.video.play()]), 10000, "音画预览启动超时。");
-      const player = await readPlayer(tabId);
+      const player = manual ? null : await readPlayer(tabId);
+      if (!manual && !player) throw Error("未检测到播放器，请选择手动采集模式后重试。");
       if (this.closed) return;
       if (player?.ended) throw Error("课程已经结束，请先调整播放位置。");
       if (this.stream.getTracks().some(track => track.readyState !== "live")) throw Error("音画流已断开。");
-      this.monitor = new Monitor(player);
+      this.monitor = new Monitor(player, manual);
       this.origin = performance.now();
       this.openPart(this.monitor.check(0).player, 0);
       chrome.runtime.onMessage.addListener(this.listener);
@@ -148,7 +150,7 @@ export class Session {
   openPart(player, now) {
     const part = new Segment({
       courseId:this.courseId, part:this.partNumber + 1, title:this.tab.title,
-      tabId:this.tab.id, captureOffset:now
+      tabId:this.tab.id, captureOffset:now, captureMode:this.manual ? "manual" : "automatic"
     }, player, now);
     const chunks = [];
     const recorder = new MediaRecorder(new MediaStream(this.stream.getAudioTracks()), {
@@ -190,7 +192,7 @@ export class Session {
   }
 
   observe(player) {
-    if (this.closed) return;
+    if (this.closed || this.manual) return;
     const now = this.time();
     if (!this.monitor.update(player, now)) return;
     const {state, stop} = this.monitor.check(now);
@@ -227,7 +229,7 @@ export class Session {
   tick() {
     if (this.closed) return;
     const now = this.time();
-    if (!this.polling && now >= (this.nextPoll ?? 0)) {
+    if (!this.manual && !this.polling && now >= (this.nextPoll ?? 0)) {
       this.polling = true;
       this.nextPoll = now + 0.9;
       readPlayer(this.tab.id, this.monitor.player?.playerId).then(p => this.observe(p))
@@ -238,6 +240,19 @@ export class Session {
     this.monitor.signal(now, rms, this.video.getVideoPlaybackQuality?.().totalVideoFrames);
     const result = this.monitor.check(now);
     if (result.stop) return this.stop(result.stop);
+    if (this.manual) {
+      if (boundary(this.current.part.data, null)) {
+        this.closePart("frame-limit", null, now);
+        try { this.openPart(null, now); }
+        catch (error) { this.ui.note(error.message); return this.stop("recorder-error"); }
+      }
+      try {
+        this.current.sample(this.current.part, null, "manual-capture", now, this.forceFrame);
+        this.forceFrame = false;
+      } catch {
+        this.current.part.data.frameError = true;
+      }
+    }
     const {part} = this.current;
     part.signal(rms, result.warnings);
     const changes = [result.state,...result.warnings].join(" ");
