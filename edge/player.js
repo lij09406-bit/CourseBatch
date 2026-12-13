@@ -1,6 +1,9 @@
 // Dynamic injection can occur more than once on the same document.
 (() => {
-if (globalThis.__courseBatchPlayerV05) return;
+if (globalThis.__courseBatchPlayerV05) {
+  globalThis.__courseBatchAnnounce?.();
+  return;
+}
 globalThis.__courseBatchPlayerV05 = true;
 // One ID per media element, including when several same-origin frames respond.
 const playerIds = new WeakMap();
@@ -26,9 +29,13 @@ function snapshot(video, event) {
   };
 }
 
+function announce(video) {
+  if (video) chrome.runtime.sendMessage({type:"course-discovered"}).catch(() => {});
+}
 function report({target, type}) {
   if (!(target instanceof HTMLVideoElement)) return;
   if (!playerIds.has(target) && target !== mainVideo()) return;
+  if (["loadedmetadata","playing"].includes(type)) announce(target);
   chrome.runtime.sendMessage(snapshot(target, type)).catch(() => {});
 }
 
@@ -49,4 +56,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   reply(snapshot(video, "poll"));
 });
 
+globalThis.__courseBatchAnnounce = () => announce(mainVideo());
+announce(mainVideo());
 })();
