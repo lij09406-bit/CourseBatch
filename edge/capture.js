@@ -1,6 +1,25 @@
+import {Session, readPlayer} from "./session.mjs";
+import {packagePart, destination, download} from "./save.mjs";
+
 const byId = id => document.getElementById(id);
 const courses = new Map();
 const host = chrome.runtime.getManifest().host_permissions[0];
+const labels = {
+  playing:"播放中", paused:"已暂停", waiting:"缓冲中", seeking:"跳转中",
+  stalled:"进度停滞", unknown:"状态未知", ended:"课程结束",
+  muted:"播放器已静音", silent:"连续 10 秒未检测到声音", frozen:"采集画面 12 秒未收到新帧",
+  "pause-timeout":"暂停已满 3 分钟", "stall-timeout":"进度停滞 90 秒",
+  "unknown-timeout":"播放器失联 60 秒", manual:"手动结束", closed:"课程页关闭",
+  navigation:"课程页已切换", "track-ended":"采集流断开", error:"播放器异常",
+  "recorder-error":"录制异常", emptied:"视频源已切换", ratechange:"倍速切换",
+  detected:"重新识别倍速", "frame-limit":"截图已满 240 张", "no-sound":"整段未检测到声音",
+  "no-audio":"未收到录音数据"
+};
+
+function clock(seconds) {
+  return [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60]
+    .map(n => String(n).padStart(2,"0")).join(":");
+}
 
 function updateControls() {
   const rows = [...courses.values()];
@@ -10,245 +29,205 @@ function updateControls() {
   byId("all").indeterminate = selected.length > 0 && selected.length < rows.length;
   byId("begin").disabled = !selected.some(row => !row.start.disabled);
   byId("end").disabled = !selected.some(row => !row.stop.disabled);
+  const live = rows.filter(row => !row.stop.disabled).length;
+  const alerts = rows.filter(row => row.alert).length;
+  byId("summary").textContent = "录制中 " + live + " 路　·　需留意 " + alerts + " 路";
+  document.title = (live ? "录制 " + live + " 路 · " : "") + "CourseBatch 多路采集";
 }
 
 function createCourse(tab) {
-  const tabId = tab.id;
   const card = byId("course").content.firstElementChild.cloneNode(true);
-  const element = name => card.querySelector('[data-field="' + name + '"]');
+  const field = name => card.querySelector('[data-field="' + name + '"]');
   const video = card.querySelector("video");
-  const start = element("start");
-  const stop = element("stop");
-  const selected = element("selected");
-  const speed = element("speed");
-  const statusLine = element("status");
-  const warning = element("warning");
-  const retry = element("retry");
-  let title = tab.title || "课程 " + tabId;
-  let busy = false;
-  let manualSpeed = false;
-  element("title").textContent = title;
-  element("visit").onclick = async () => {
-    const target = await chrome.tabs.update(tabId, {active:true});
-    await chrome.windows.update(target.windowId, {focused:true});
-  };
-  selected.onchange = updateControls;
-  speed.onchange = () => { manualSpeed = true; };
-  function setBusy(value) {
-    busy = value;
-    video.hidden = !value;
-    queueMicrotask(updateControls);
-  }
-  function readPlayer() {
-    return chrome.tabs.sendMessage(tabId, {type:"check-player"}).catch(() => null);
-  }
-  function applySpeed(value) {
-    if (Array.from(speed.options).some(option => Number(option.value) === value)) {
-      speed.value = String(value);
+  const meter = card.querySelector("meter");
+  const bar = card.querySelector("progress");
+  const start = field("start"), stop = field("stop"), selected = field("selected");
+  const status = field("status"), warning = field("warning"), failures = field("failures");
+  let session, saved, review, completed, removed = false;
+  const row = {
+    tab, card, start, stop, selected,
+    get alert() { return !!(warning.textContent || failures.childElementCount); },
+    get busy() { return !!session || !!failures.childElementCount; },
+    get completed() { return completed; },
+    setQuiet(value) { session?.setQuiet(value); },
+    close(reason) {
+      removed = true;
+      start.disabled = true;
+      field("visit").disabled = reason === "closed";
+      session?.stop(reason);
+    },
+    async sync() {
+      const p = await readPlayer(tab.id);
+      if (session || removed) return;
+      showTime(p);
+      if (!completed) badge(p ? (p.ended ? "已结束" : p.paused ? "已暂停" : "播放中") : "未检测到播放器");
     }
-  }
-  async function syncSpeed() {
-    const player = await readPlayer();
-    if (player && !manualSpeed && !busy) applySpeed(player.speed);
-  }
+  };
 
-
-  function createSampler(frames) {
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
-    const thumb = document.createElement("canvas");
-    thumb.width = 64;
-    thumb.height = 36;
-    const small = thumb.getContext("2d", {willReadFrequently: true});
-    let previous;
-    let last = -60;
-    let interval = 6;
-    return seconds => {
-      if (!video.videoWidth || seconds - last < interval) return;
-      small.drawImage(video, 0, 0, 64, 36);
-      const pixels = small.getImageData(0, 0, 64, 36).data;
-      if (previous && seconds - last < Math.max(35, interval)) {
-        let change = 0;
-        for (let i = 0; i < pixels.length; i += 4) change += Math.abs(previous[i] - pixels[i]);
-        if (change / 2304 < 4) return;
-      }
-      // Thin older samples evenly instead of losing the second half of a long class.
-      if (frames.length >= 240) {
-        const retained = frames.filter((_, index) => index % 2 === 0);
-        frames.splice(0, frames.length, ...retained);
-        interval *= 2;
-      }
-      previous = pixels;
-      last = seconds;
-      canvas.width = Math.min(1440, video.videoWidth);
-      canvas.height = Math.round(canvas.width * video.videoHeight / video.videoWidth);
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      frames.push({seconds, jpeg: canvas.toDataURL("image/jpeg", 0.82).split(",")[1]});
-    };
+  function badge(text, tone="") {
+    field("state").textContent = text;
+    field("state").dataset.tone = tone;
   }
 
-  async function save(recording, chunks, mimeType) {
-    const reader = new FileReader();
-    const audio = await new Promise((resolve, reject) => {
-      reader.onload = () => resolve(reader.result.split(",")[1]);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(new Blob(chunks, {type: mimeType}));
-    });
-    const blob = new Blob([JSON.stringify({...recording, audio})], {type: "application/json"});
-    const url = URL.createObjectURL(blob);
-    const filename = "course-batch-inbox/course-" + recording.id + ".json";
-    retry.href = url;
-    retry.download = filename.split("/")[1];
-    retry.hidden = false;
-    const id = await chrome.downloads.download({url, filename});
-    const check = async () => {
-      const [item] = await chrome.downloads.search({id});
-      if (!item || item.state === "interrupted") {
-        throw Error("下载中断，请重新下载并放进下载目录的 course-batch-inbox。");
-      }
-      if (item.state === "complete") {
-        statusLine.textContent = "已保存到 " + item.filename;
+  function showTime(p) {
+    const position = Number.isFinite(p?.position) ? clock(p.position) : "进度未知";
+    field("position").textContent = position + (p?.duration ? " / " + clock(p.duration) : "");
+    field("speed").textContent = p?.speed ? p.speed + " ×" : "倍速未知";
+    bar.value = p?.duration ? p.position / p.duration : 0;
+  }
+
+  function note(text) {
+    const list = card.querySelector("ol");
+    const entry = document.createElement("li");
+    entry.textContent = new Date().toLocaleTimeString("zh-CN",{hour12:false}) + "　" + text;
+    list.prepend(entry);
+    if (list.childElementCount > 60) list.lastChild.remove();
+    card.querySelector("details").hidden = false;
+  }
+
+  function reportResult() {
+    const failed = failures.childElementCount;
+    start.disabled = removed || !!failed;
+    badge(failed ? "保存失败" : "已结束", failed || review ? "warn" : "");
+    status.textContent = "已保存 " + saved + " 段" + (review ? "，其中 " + review + " 段待核对" : "") +
+      (failed ? "，仍有 " + failed + " 段未保存，请保留本页。" : "。可展开采集记录查看路径。");
+    updateControls();
+  }
+
+  async function save(data, chunks, ready) {
+    const retry = document.createElement("button");
+    const container = document.createElement("p");
+    let url;
+    async function attempt() {
+      retry.disabled = true;
+      try {
+        if (!url) {
+          url = URL.createObjectURL(await packagePart(data, chunks));
+          chunks.length = 0;
+          data.frames.length = 0;
+        }
+        await ready;
+        const path = await download(url, destination(data));
+        saved++;
+        if (data.review) review++;
+        if (data.warnings.length) note("第 " + data.part + " 段曾出现 " + data.warnings.map(code => labels[code]).join("、"));
+        if (data.warnings.includes("no-sound")) warning.textContent = "整段未检测到声音，请核对播放器音量。";
+        if (data.warnings.includes("no-audio")) warning.textContent = "缺少音频，仅保留已有截图和事件。";
+        note("第 " + data.part + " 段已保存（" + labels[data.reason] + "） " + path);
         URL.revokeObjectURL(url);
-        retry.hidden = true;
-        setBusy(false);
-        start.disabled = speed.disabled = false;
-        return;
+        container.remove();
+      } catch (error) {
+        await ready;
+        retry.textContent = "重试第 " + data.part + " 段";
+        retry.disabled = false;
+        retry.onclick = attempt;
+        container.replaceChildren(error.message + " ", retry);
+        failures.append(container);
+        note("第 " + data.part + " 段保存失败");
       }
-      await new Promise(resolve => setTimeout(resolve, 500));
-      return check();
-    };
-    await check();
+      if (completed) reportResult();
+      else updateControls();
+    }
+    await attempt();
   }
 
-  async function record() {
-    if (busy) return;
-    setBusy(true);
-    start.disabled = speed.disabled = true;
-    warning.textContent = "";
+  function change({state,warnings}) {
+    note([state,...warnings].map(code => labels[code]).join(" · "));
+  }
 
-    let stream;
-    let context;
-    let timer;
-    let listener;
-    function release() {
-      clearInterval(timer);
-      if (listener) chrome.runtime.onMessage.removeListener(listener);
-      stream?.getTracks().forEach(track => track.stop());
-      video.srcObject = null;
-      context?.close();
-      stop.disabled = true;
+  function progress({state,player,warnings}, now, rms, data) {
+    const notices = warnings.map(code => labels[code]);
+    if (state === "unknown") notices.push("无法读取进度，失联 60 秒后保存。请检查课程页。");
+    if (state === "stalled") notices.push("进度已停止，满 90 秒将自动保存。");
+    if (state === "paused") notices.push("暂停满 3 分钟将自动保存。");
+    if (data.frameError) notices.push("截图异常，录音继续。");
+    if (player && ![1,1.25,1.5,1.75,2].includes(player.speed)) notices.push("此倍速需手动核对。");
+    const text = notices.join("　");
+    const changed = warning.textContent !== text || stop.disabled;
+    warning.textContent = text;
+    badge(state === "playing" ? "录制中" : labels[state], text ? "warn" : "live");
+    showTime(player);
+    meter.value = Math.min(1,rms*6);
+    field("level").textContent = rms > 0.001 ? "有声" : "安静";
+    status.textContent = "已录 " + clock(now) + "　·　第 " + data.part + " 段　·　截图 " +
+      data.frames.length + " 张　·　结束后导出 " + data.part + " 段";
+    stop.disabled = false;
+    if (changed) updateControls();
+  }
+
+  function saving(reason, player) {
+    if (player) showTime(player);
+    stop.disabled = true;
+    video.hidden = true;
+    meter.value = 0;
+    field("level").textContent = "已结束";
+    badge("保存中");
+    status.textContent = "正在按顺序导出 " + session.partNumber + " 段，请保留本页…";
+    warning.textContent = ["ended","manual"].includes(reason) ? "" : labels[reason] + "，请核对最后一段。";
+    note(labels[reason]);
+    updateControls();
+  }
+
+  function done() {
+    session = null;
+    completed = true;
+    reportResult();
+  }
+
+  start.onclick = async () => {
+    if (row.busy || removed) return;
+    start.disabled = selected.checked = true;
+    video.hidden = completed = false;
+    saved = review = 0;
+    warning.textContent = "";
+    status.textContent = "正在连接播放器…";
+    badge("准备中");
+    session = new Session(tab, video, {progress,change,note,save,saving,done});
+    session.setQuiet(byId("quiet").checked);
+    updateControls();
+    try {
+      await session.start(byId("autoplay").checked);
+    } catch (error) {
+      session = null;
+      video.hidden = true;
+      start.disabled = removed;
+      badge("未能启动","warn");
+      status.textContent = "启动失败";
+      warning.textContent = error.message;
       updateControls();
     }
+  };
+  stop.onclick = () => session?.stop("manual");
+  selected.onchange = updateControls;
+  field("title").textContent = tab.title || "课程 " + tab.id;
+  field("visit").onclick = async () => {
     try {
-      const player = await readPlayer();
-      if (player && !manualSpeed) applySpeed(player.speed);
-      const factor = Number(speed.value);
-      if (player && player.speed !== factor) throw Error("当前播放器是 " + player.speed + " 倍速，请先匹配倍速。");
-      const target = await chrome.tabs.get(tabId);
-      if (target.url !== tab.url) throw Error("页面已切换，请刷新列表。");
-      title = target.title || title;
-      const streamId = await chrome.tabCapture.getMediaStreamId({targetTabId: tabId}).catch(() => {
-        throw Error("请点「前往课程」，在该课标签页点击一次多路采集扩展，再回到这里开始。");
-      });
-      const mandatory = {chromeMediaSource: "tab", chromeMediaSourceId: streamId};
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {mandatory}, video: {mandatory: {...mandatory, maxFrameRate: 8}}
-      });
-      if (!stream.getAudioTracks().length) throw Error("未取得课程音轨。");
-      context = new AudioContext();
-      await context.resume();
-      const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      source.connect(analyser);
-      source.connect(context.destination);
-      const samples = new Float32Array(analyser.fftSize);
-      video.srcObject = stream;
-      await video.play();
-      const id = String(Date.now()) + String(crypto.getRandomValues(new Uint32Array(1))[0]).padStart(10, "0");
-      const recording = {id, title, tabId, speed: factor, frames: [], events: []};
-      const initial = await readPlayer();
-      if (initial && initial.speed !== factor) throw Error("请检查播放器倍速。");
-      if (initial) recording.events.push({elapsed: 0, position: initial.position, paused: initial.paused});
-      const chunks = [];
-      const recorder = new MediaRecorder(new MediaStream(stream.getAudioTracks()),
-        {mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 64000});
-      const sample = createSampler(recording.frames);
-      const origin = performance.now();
-      let lastSound = origin;
-      const elapsed = () => (performance.now() - origin) / 1000;
-      function finish() {
-        if (recorder.state === "recording") recorder.stop();
-      }
-      listener = (message, sender) => {
-        if (sender.tab?.id !== tabId || message.type !== "course-state") return;
-        recording.events.push({elapsed: elapsed(), position: message.position, paused: message.paused});
-        if (message.ended) finish();
-        else if (!message.paused && message.speed !== factor) {
-          warning.textContent = "倍速发生变化，已停止并保存前段。请按新倍速重新开始。";
-          finish();
-        }
-      };
-      chrome.runtime.onMessage.addListener(listener);
-      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-      recorder.onerror = () => { warning.textContent = "录制异常，请核对已保存的片段。"; };
-      recorder.onstop = async () => {
-        release();
-        statusLine.textContent = "正在保存，请保留本页…";
-        try {
-          if (!chunks.length) throw Error("录音为空，请重新采集。");
-          await save(recording, chunks, recorder.mimeType);
-        } catch (error) {
-          statusLine.textContent = "保存失败。" + error.message;
-          setBusy(!retry.hidden);
-          if (!busy) start.disabled = speed.disabled = false;
-        }
-      };
-      stream.getTracks().forEach(track => track.addEventListener("ended", finish));
-      stop.onclick = finish;
-      recorder.start(5000);
-      setBusy(true);
-      stop.disabled = false;
-      timer = setInterval(() => {
-        analyser.getFloatTimeDomainData(samples);
-        const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
-        if (rms > 0.001) lastSound = performance.now();
-        card.querySelector("meter").value = Math.min(1, rms * 6);
-        element("level").textContent = rms > 0.001 ? "有声" : "安静";
-        warning.textContent = performance.now() - lastSound > 10000 ? "已连续 10 秒未检测到声音，请检查课程是否暂停或静音。" : "";
-        statusLine.textContent = "采集中 · " + factor + "× · 已录 " + Math.floor(elapsed()) + " 秒 · 截图 " + recording.frames.length + " 张";
-        sample(elapsed() * factor);
-      }, 400);
-    } catch (error) {
-      release();
-      start.disabled = speed.disabled = false;
-      setBusy(false);
-      statusLine.textContent = "启动失败。" + error.message;
+      const target = await chrome.tabs.update(tab.id, {active:true});
+      await chrome.windows.update(target.windowId, {focused:true});
+    } catch {
+      warning.textContent = "课程页已关闭。";
+      updateControls();
     }
-  }
-
-
-  start.onclick = () => {
-    selected.checked = true;
-    record();
   };
   byId("courses").append(card);
-  return {tab, card, start, stop, selected, syncSpeed, get busy() {return busy;}};
+  return row;
 }
 
-async function refresh(focusId) {
-  const tabs = await chrome.tabs.query({url: host});
-  const available = new Map(tabs.map(tab => [tab.id, tab]));
-  for (const [id, row] of courses) {
+async function refresh(focusId, manual) {
+  const tabs = await chrome.tabs.query({url:host});
+  const available = new Map(tabs.map(tab => [tab.id,tab]));
+  for (const [id,row] of courses) {
     const tab = available.get(id);
-    if (!row.busy && (!tab || tab.url !== row.tab.url || tab.title !== row.tab.title)) {
+    const changed = !tab || tab.url !== row.tab.url || tab.title !== row.tab.title || row.start.disabled;
+    if (!row.busy && changed && (!row.completed || manual || id === focusId)) {
       row.card.remove();
       courses.delete(id);
     }
   }
   for (const tab of tabs) {
-    if (!courses.has(tab.id)) courses.set(tab.id, createCourse(tab));
+    if (!courses.has(tab.id)) courses.set(tab.id,createCourse(tab));
     const row = courses.get(tab.id);
-    if (!row.busy) row.syncSpeed();
+    if (!row.busy) row.sync();
     if (tab.id === focusId) {
       row.selected.checked = true;
       row.card.scrollIntoView({block:"nearest"});
@@ -259,30 +238,43 @@ async function refresh(focusId) {
 }
 
 let refreshQueue = Promise.resolve();
-function scheduleRefresh(id) {
-  refreshQueue = refreshQueue.then(() => refresh(id)).catch(error => {
+function scheduleRefresh(id, manual=false) {
+  refreshQueue = refreshQueue.then(() => refresh(id, manual)).catch(error => {
     byId("error").textContent = error.message;
   });
 }
-byId("refresh").onclick = () => scheduleRefresh();
+
+byId("refresh").onclick = () => scheduleRefresh(null,true);
+byId("quiet").onchange = event => {
+  for (const row of courses.values()) row.setQuiet(event.target.checked);
+};
 byId("all").onchange = event => {
   for (const row of courses.values()) row.selected.checked = event.target.checked;
   updateControls();
 };
-for (const [button, action] of [["begin", "start"], ["end", "stop"]]) {
+for (const [button, action] of [["begin","start"],["end","stop"]]) {
   byId(button).onclick = () => {
     for (const row of courses.values()) {
       if (row.selected.checked && !row[action].disabled) row[action].click();
     }
   };
 }
-chrome.runtime.onMessage.addListener(message => {
+chrome.runtime.onMessage.addListener((message,sender) => {
   if (message.type === "select-course") scheduleRefresh(message.tabId);
+  if (message.type === "course-state") {
+    const row = courses.get(sender.tab?.id);
+    if (row && !row.busy) row.sync();
+  }
 });
 chrome.tabs.onUpdated.addListener((id, change) => {
+  const row = courses.get(id);
+  if (row && (change.status === "loading" || (change.url && change.url !== row.tab.url))) row.close("navigation");
   if (change.title || change.url || change.status === "complete") scheduleRefresh();
 });
-chrome.tabs.onRemoved.addListener(() => scheduleRefresh());
+chrome.tabs.onRemoved.addListener(id => {
+  courses.get(id)?.close("closed");
+  scheduleRefresh();
+});
 window.addEventListener("focus", () => scheduleRefresh());
 window.addEventListener("beforeunload", event => {
   if ([...courses.values()].some(row => row.busy)) {

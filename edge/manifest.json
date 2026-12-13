@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "课程笔记 · 多路采集",
-  "version": "0.3.1",
+  "version": "0.4.1",
+  "version_name": "0.4.1 · 01 多路采集",
   "permissions": ["downloads", "activeTab", "tabCapture"],
   "host_permissions": ["https://appcqqxi8857823.pc.xiaoe-tech.com/*"],
   "action": {"default_title": "打开多路采集面板"},

@@ -1,26 +1,45 @@
-// Only report the main video, ignoring smaller preview players.
-function mainVideo() {
-  return Array.from(document.querySelectorAll("video"))
-    .filter(video => video.duration > 60)
+// One ID per media element, including when several same-origin frames respond.
+const playerIds = new WeakMap();
+
+function mainVideo(id) {
+  const videos = [...document.querySelectorAll("video")];
+  if (id) return videos.find(video => playerIds.get(video) === id);
+  return videos.filter(video => video.readyState >= 1 && video.duration > 0)
     .sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
 }
 
-function report(event) {
-  const video = mainVideo();
-  if (!video || video !== event.target) return;
-  const ended = event.type === "ended" ||
-    (event.type === "pause" && !video.seeking && video.duration - video.currentTime <= 1);
-  chrome.runtime.sendMessage({
-    type: "course-state", ended, speed: video.playbackRate,
-    paused: video.paused, position: video.currentTime
-  }).catch(() => {});
+function snapshot(video, event) {
+  if (!playerIds.has(video)) playerIds.set(video, crypto.randomUUID());
+  return {
+    type: "course-state", playerId: playerIds.get(video), event,
+    stamp: performance.timeOrigin + performance.now(),
+    position: Number.isFinite(video.currentTime) ? video.currentTime : null,
+    duration: Number.isFinite(video.duration) ? video.duration : null,
+    speed: video.playbackRate, paused: video.paused, seeking: video.seeking,
+    waiting: video.readyState < 3 || event === "waiting",
+    muted: video.muted || video.volume === 0,
+    ended: video.ended || event === "ended"
+  };
 }
 
-for (const name of ["playing", "ratechange", "pause", "ended", "seeked"]) {
+function report({target, type}) {
+  if (!playerIds.has(target) && target !== mainVideo()) return;
+  chrome.runtime.sendMessage(snapshot(target, type)).catch(() => {});
+}
+
+for (const name of ["loadedmetadata", "playing", "ratechange", "pause", "ended", "seeking", "seeked",
+                    "waiting", "stalled", "volumechange", "error", "emptied"]) {
   document.addEventListener(name, report, true);
 }
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (message.type !== "check-player") return;
-  const video = mainVideo();
-  if (video) reply({speed: video.playbackRate, paused: video.paused, position: video.currentTime});
+  if (!["check-player", "play-course"].includes(message.type)) return;
+  const video = mainVideo(message.playerId);
+  if (!video) return;
+  if (message.type === "play-course") {
+    if (!message.playerId || video.ended) return;
+    video.play().then(() => reply({ok:true}), () => reply({ok:false}));
+    return true;
+  }
+  reply(snapshot(video, "poll"));
 });
