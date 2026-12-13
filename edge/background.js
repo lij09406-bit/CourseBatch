@@ -20,21 +20,26 @@ async function register(tab) {
   await chrome.storage.session.set({[key(tab.id)]:{id:tab.id,url:tab.url}});
   return true;
 }
-chrome.tabs.onRemoved.addListener(id => chrome.storage.session.remove(key(id)).catch(console.error));
+chrome.tabs.onRemoved.addListener(async id => {
+  await chrome.storage.session.remove(key(id));
+  const {panelId} = await chrome.storage.session.get("panelId");
+  if (id === panelId) await chrome.storage.session.remove("panelId");
+});
 chrome.tabs.onUpdated.addListener((id,change) => {
   if (change.status === "loading" || change.url) chrome.storage.session.remove(key(id)).catch(console.error);
 });
 
 async function openPanel(tab) {
   if (!await register(tab)) return;
-  const pages = await chrome.tabs.query({url: panelURL + "*"});
-  const panel = pages.find(page => page.url?.split("?")[0] === panelURL);
-  if (panel) {
+  const {panelId} = await chrome.storage.session.get("panelId");
+  const panel = panelId == null ? null : await chrome.tabs.get(panelId).catch(() => null);
+  if (panel && panel.url?.split("?")[0] === panelURL) {
     await chrome.tabs.update(panel.id, {active: true});
     await chrome.windows.update(panel.windowId, {focused: true});
     await chrome.runtime.sendMessage({type: "select-course", tabId: tab.id}).catch(() => {});
   } else {
-    await chrome.tabs.create({url: panelURL + "?tab=" + tab.id, windowId: tab.windowId});
+    const created = await chrome.tabs.create({url: panelURL + "?tab=" + tab.id, windowId: tab.windowId});
+    await chrome.storage.session.set({panelId:created.id});
   }
 }
 
